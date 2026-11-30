@@ -17,7 +17,7 @@ Read
   logs    <service> [-n N] [--grep TEXT] [--errors] [--source out|err|sys] [-f]
                                         tail the log (-f follows new lines)
   context [service] [-n N]              markdown snapshot for pasting into an AI chat
-  watch   [service] [-n N]              pick a command and follow its log; Ctrl-R restart, Ctrl-S start, Ctrl-C stop/back, Ctrl-L UI log
+  watch   [service] [-n N]              pick a command and follow its log; Ctrl-R restart, Ctrl-S start/stop, Ctrl-C back, Ctrl-L UI log
 
 Run
   start | stop | restart <service>
@@ -325,12 +325,13 @@ func watchLog(service: String, lines: String) throws {
     let name = status["name"]?.stringValue ?? service
     if stdoutIsTTY { print("\u{1B}[2J\u{1B}[H", terminator: "") }
     setTerminalTitle("cmgr: \(name)")
-    print(ansi("1", "── \(name)") + " " + colorState(status["state"]?.stringValue ?? "") + ansi("2", "  ·  Ctrl-R: restart · Ctrl-S: start · Ctrl-C: stop/back · Ctrl-L: UI log"))
+    print(ansi("1", "── \(name)") + " " + colorState(status["state"]?.stringValue ?? "") + ansi("2", "  ·  Ctrl-R: restart · Ctrl-S: start/stop · Ctrl-C: back · Ctrl-L: UI log"))
     let result = try backend.call("logs", ["service": .string(id), "lines": .string(lines)])
     if case .array(let logLines)? = result["lines"] { logLines.compactMap(\.stringValue).forEach { print($0) } }
     fflush(stdout)
     try follow(serviceID: id, grep: "", errorsOnly: false, source: nil) { key in
-        guard [3, 12, 18, 19].contains(key) else { return false }
+        if key == 3 { return true }
+        guard [12, 18, 19].contains(key) else { return false }
         do {
             let args: [String: JSONValue] = ["service": .string(id)]
             let op: String
@@ -339,13 +340,12 @@ func watchLog(service: String, lines: String) throws {
             case 18: op = "restart"
             default:
                 let state = try backend.call("status", args)["state"]?.stringValue ?? "unknown"
-                if key == 3 {
-                    if ["stopped", "exited", "failed", "unknown"].contains(state) { return true }
-                    if state == "stopping" { return false }
+                if state == "running" {
                     op = "stop"
-                } else {
-                    guard ["stopped", "exited", "failed"].contains(state) else { return false }
+                } else if ["stopped", "exited", "failed"].contains(state) {
                     op = "start"
+                } else {
+                    return false
                 }
             }
             let result = try backend.call(op, args)

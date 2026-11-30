@@ -48,7 +48,7 @@ An existing `cmgr` that is a regular file is never overwritten.
 cmgr list                                   # all commands, state, PID
 cmgr status api                             # state, exit code, last error, definition
 cmgr logs api -n 200 --errors               # stderr + error-looking lines; --grep TEXT, --source out|err|sys, -f to follow
-cmgr watch [api]                            # interactive: pick a command, follow its log live; Ctrl-R = restart; Ctrl-S = start when stopped; Ctrl-C = stop (again when stopped: back); Ctrl-L = UI log
+cmgr watch [api]                            # interactive: pick a command, follow its log live; Ctrl-R = restart; Ctrl-S = toggle start/stop; Ctrl-C = back to the list; Ctrl-L = UI log
 cmgr context                                # markdown snapshot (table + recent errors) to paste into an AI chat
 cmgr start|stop|restart|kill api
 cmgr add --name api --cmd "npm run dev" --cwd ~/code/api --env PORT=3000 --auto-start --restart
