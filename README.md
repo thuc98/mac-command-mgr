@@ -48,6 +48,7 @@ An existing `cmgr` that is a regular file is never overwritten.
 cmgr list                                   # all commands, state, PID
 cmgr status api                             # state, exit code, last error, definition
 cmgr logs api -n 200 --errors               # stderr + error-looking lines; --grep TEXT, --source out|err|sys, -f to follow
+cmgr watch [api]                            # interactive: pick a command, follow its log live; Ctrl-C = back to the list
 cmgr context                                # markdown snapshot (table + recent errors) to paste into an AI chat
 cmgr start|stop|restart|kill api
 cmgr add --name api --cmd "npm run dev" --cwd ~/code/api --env PORT=3000 --auto-start --restart
@@ -65,6 +66,17 @@ cmgr list --json                            # every command accepts --json
 `<service>` is a name (case-insensitive; a unique fragment is enough) or an id. `cmgr` talks to the
 running app over a user-only Unix socket (`control.sock`); with the app closed, reads and definition
 edits work on the saved files, and `start`/`stop`/`restart` open the app first.
+
+**VS Code terminal profile.** To open `cmgr watch` from the Terminal panel (**+ ⌄ → cmgr**), add this to
+your VS Code user `settings.json` (`~/Library/Application Support/Code/User/settings.json`). Set `path`
+to wherever the app linked `cmgr` (`which cmgr`: e.g. `/usr/local/bin` or `~/.local/bin`). The built-in
+profiles (zsh, bash…) stay available. The tab title follows the command you are watching.
+
+```json
+"terminal.integrated.profiles.osx": {
+  "cmgr": { "path": "/opt/homebrew/bin/cmgr", "args": ["watch"], "icon": "list-unordered" }
+}
+```
 
 **MCP server** for Claude Code, Cursor, Claude Desktop…: `cmgr mcp` (stdio). Set it up with
 `claude mcp add command-manager -- /Applications/CommandManager.app/Contents/MacOS/cmgr mcp` (use the

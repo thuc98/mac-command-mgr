@@ -17,6 +17,7 @@ Read
   logs    <service> [-n N] [--grep TEXT] [--errors] [--source out|err|sys] [-f]
                                         tail the log (-f follows new lines)
   context [service] [-n N]              markdown snapshot for pasting into an AI chat
+  watch   [service] [-n N]              pick a command and follow its log; Ctrl-C goes back to the list
 
 Run
   start | stop | restart <service>
@@ -191,13 +192,19 @@ func output(_ result: JSONValue, json: Bool, human: (JSONValue) -> Void) {
 
 // MARK: - Follow
 
+/// Set by the SIGINT handler while `follow` runs; Ctrl-C ends the follow instead of the process.
+var followInterrupted: sig_atomic_t = 0
+
 /// Prints lines appended to the log file after the initial tail (handles rotation by size drop).
-func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?) -> Never {
+/// Returns when the user presses Ctrl-C.
+func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?) {
     let url = paths.logsDirectory.appendingPathComponent("\(serviceID).log")
     var offset = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
     var pending = Data()
-    signal(SIGINT) { _ in exit(0) }
-    while true {
+    followInterrupted = 0
+    signal(SIGINT) { _ in followInterrupted = 1 }
+    defer { signal(SIGINT, SIG_DFL) }
+    while followInterrupted == 0 {
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
         if size < offset { offset = 0; pending = Data() }
         if size > offset, let handle = try? FileHandle(forReadingFrom: url) {
@@ -222,6 +229,111 @@ func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?) 
             }
         }
         Thread.sleep(forTimeInterval: 0.5)
+    }
+}
+
+// MARK: - Watch
+
+let stdoutIsTTY = isatty(STDOUT_FILENO) != 0
+
+func ansi(_ code: String, _ text: String) -> String {
+    stdoutIsTTY ? "\u{1B}[\(code)m\(text)\u{1B}[0m" : text
+}
+
+func colorState(_ state: String) -> String {
+    switch state {
+    case "running": return ansi("32", state)
+    case "failed", "unknown": return ansi("31", state)
+    case "starting", "stopping", "restarting": return ansi("33", state)
+    default: return ansi("2", state)
+    }
+}
+
+func setTerminalTitle(_ title: String) {
+    guard stdoutIsTTY else { return }
+    print("\u{1B}]0;\(title)\u{07}", terminator: "")
+    fflush(stdout)
+}
+
+/// Prints the numbered picker list in sidebar order and returns the services by number (index 0 = #1).
+func printWatchList(_ result: JSONValue) -> [JSONValue] {
+    var header = "Command Manager"
+    if result["appRunning"]?.boolValue == false { header += " (app not running — states unknown)" }
+    print(ansi("1", header))
+    guard case .array(let items)? = result["services"], !items.isEmpty else {
+        print("No commands yet. Add one: cmgr add --name api --cmd \"npm run dev\" --cwd ~/code/api")
+        return []
+    }
+    var byName: [String: JSONValue] = [:]
+    for s in items { if let n = s["name"]?.stringValue { byName[n] = s } }
+    var ordered: [JSONValue] = []
+    let width = String(items.count).count
+    func line(_ s: JSONValue, indent: String) {
+        ordered.append(s)
+        let number = String(repeating: " ", count: width - String(ordered.count).count) + String(ordered.count)
+        var state = colorState(s["state"]?.stringValue ?? "")
+        if s["enabled"]?.boolValue == false { state += ansi("2", " (off)") }
+        print("\(indent)\(number). \(pad(s["name"]?.stringValue ?? "", 24))\(state)")
+    }
+    if case .array(let rows)? = result["rows"] {
+        for row in rows {
+            if row["type"]?.stringValue == "group" {
+                print("▸ \(row["name"]?.stringValue ?? "")")
+                guard case .array(let members)? = row["services"] else { continue }
+                for m in members { if let s = m.stringValue.flatMap({ byName[$0] }) { line(s, indent: "  ") } }
+            } else if let s = row["name"]?.stringValue.flatMap({ byName[$0] }) {
+                line(s, indent: "")
+            }
+        }
+    } else {
+        items.forEach { line($0, indent: "") }
+    }
+    return ordered
+}
+
+/// Shows the last `lines` log lines of a service and follows new ones until Ctrl-C.
+func watchLog(service: String, lines: String) throws {
+    let status = try backend.call("status", ["service": .string(service)])
+    let id = status["id"]?.stringValue ?? service
+    let name = status["name"]?.stringValue ?? service
+    if stdoutIsTTY { print("\u{1B}[2J\u{1B}[H", terminator: "") }
+    setTerminalTitle("cmgr: \(name)")
+    print(ansi("1", "── \(name)") + " " + colorState(status["state"]?.stringValue ?? "") + ansi("2", "  ·  Ctrl-C: back to the list"))
+    let result = try backend.call("logs", ["service": .string(id), "lines": .string(lines)])
+    if case .array(let logLines)? = result["lines"] { logLines.compactMap(\.stringValue).forEach { print($0) } }
+    fflush(stdout)
+    follow(serviceID: id, grep: "", errorsOnly: false, source: nil)
+    print("")
+}
+
+func watch(initial: String?, lines: String) throws {
+    if let initial { try watchLog(service: initial, lines: lines) }
+    while true {
+        setTerminalTitle("cmgr")
+        let services = printWatchList(try backend.call("list"))
+        while true {
+            print("Number or name (Enter = refresh, q = quit): ", terminator: "")
+            fflush(stdout)
+            guard let input = readLine()?.trimmingCharacters(in: .whitespaces) else { print(""); return }
+            if ["q", "quit", "exit"].contains(input.lowercased()) { return }
+            if input.isEmpty { break }
+            let target: String
+            if let n = Int(input) {
+                guard n >= 1, n <= services.count, let id = services[n - 1]["id"]?.stringValue else {
+                    print("No command #\(input).")
+                    continue
+                }
+                target = id
+            } else {
+                target = input
+            }
+            do {
+                try watchLog(service: target, lines: lines)
+            } catch {
+                print(ansi("31", "cmgr: \(error.localizedDescription)"))
+            }
+            break
+        }
     }
 }
 
@@ -277,6 +389,8 @@ func run(_ raw: [String]) throws -> Int32 {
             follow(serviceID: status["id"]?.stringValue ?? "", grep: args.value("--grep") ?? "",
                    errorsOnly: args.has("--errors", "-e"), source: args.value("--source"))
         }
+    case "watch", "pick", "follow":
+        try watch(initial: args.positional.dropFirst().first, lines: args.value("-n", "--lines") ?? "200")
     case "context", "snapshot", "prompt":
         var request: [String: JSONValue] = [:]
         if let name = args.positional.dropFirst().first { request["service"] = .string(name) }

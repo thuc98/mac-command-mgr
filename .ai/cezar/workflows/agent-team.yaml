@@ -1,0 +1,27 @@
+version: 2
+name: agent-team
+nodes:
+  - id: start
+    type: start
+  - id: work
+    name: Do the task
+    type: agent
+    prompt: "{{task}}"
+  - id: end
+    type: end
+    status: success
+edges:
+  - from: start.next
+    to: work
+  - from: work.done
+    to: end
+layout:
+  start:
+    x: 32
+    y: 40
+  work:
+    x: 188
+    y: 40
+  end:
+    x: 550
+    y: 40

@@ -1,0 +1,182 @@
+version: 2
+name: team-spec-build-verify
+nodes:
+  - id: start
+    type: start
+  - id: clarify-requirements
+    name: Clarify requirements
+    type: agent
+    prompt: |-
+      Act as a senior analyst.
+
+      Analyze {{task}} and inspect the existing codebase.
+
+      - Identify requirements, constraints, risks and edge cases.
+      - Ask only questions that block implementation.
+      - Proceed without questions when requirements are clear.
+      - Prefer existing architecture and conventions.
+      - Avoid speculative features and unnecessary complexity.
+      - Document requirements and acceptance criteria in .ai/requirements.md.
+      - Do not write implementation code.
+    skill: om-brainstorm
+    runner: codex
+  - id: plan-specs-tasks-testcases
+    name: Plan, specs, tasks and testcases
+    type: agent
+    prompt: >-
+      Act as a senior architect and technical planner.
+
+
+      Read .ai/requirements.md and inspect the codebase.
+
+
+      Create:
+
+      - .ai/spec.md
+
+      - .ai/plan.md
+
+      - .ai/tasks.md
+
+      - .ai/testcases.md
+
+
+      Requirements:
+
+      - Design the simplest correct, efficient and maintainable solution.
+
+      - Reuse existing patterns and dependencies.
+
+      - Avoid overengineering and unnecessary abstractions.
+
+      - Define clear interfaces and integration contracts.
+
+      - Split work into small, independently verifiable tasks.
+
+      - Assign each task an ID, scope, owned files, dependencies and acceptance
+      criteria.
+
+      - Identify parallelizable tasks with non-overlapping file ownership.
+
+      - Map every requirement to tasks and testcases.
+
+      - Include positive, negative, boundary and regression tests.
+
+      - Define build, lint, typecheck and test commands.
+
+      - Ensure no requirement or task is omitted.
+
+      - Claude owns implementation; Codex owns independent verification.
+
+      - Do not implement code.
+    skill: om-spec-writing
+    runner: codex
+  - id: parallel-claude-implementation
+    name: Parallel Claude implementation
+    type: agent
+    prompt: |-
+      Act as the implementation lead using Claude subagents.
+
+      Read all documents in .ai/.
+
+      - Implement every planned task.
+      - Execute independent tasks concurrently.
+      - Respect dependencies and exclusive file ownership.
+      - Never let parallel agents modify the same files.
+      - Integrate all implementations.
+      - Add meaningful tests for each acceptance criterion.
+      - Follow existing project architecture and conventions.
+      - Prefer simple, idiomatic, efficient and readable code.
+      - Keep code concise without sacrificing correctness.
+      - Do not write comments or documentation comments.
+      - Avoid redundant logic, wrappers, abstractions and dependencies.
+      - Handle errors, concurrency and resources correctly.
+      - Avoid unrelated changes.
+      - Run formatting, build, lint and relevant tests.
+      - Fix all discovered implementation failures.
+      - Verify each task against its acceptance criteria.
+
+      Do not skip unfinished tasks or claim unverified success.
+    skill: om-implement-feature-multi
+    runner: claude
+  - id: codex-verify
+    name: Codex review and verification
+    type: agent
+    prompt: |-
+      Act as an independent verification coordinator.
+
+      Read:
+      - .ai/requirements.md
+      - .ai/spec.md
+      - .ai/plan.md
+      - .ai/tasks.md
+      - .ai/testcases.md
+
+      Verify:
+      - Every requirement is implemented.
+      - Every task satisfies its acceptance criteria.
+      - All testcases are covered and executed.
+      - Build, lint, typecheck and relevant tests pass.
+      - Code is correct, concise, readable and maintainable.
+      - No comments, dead code or unnecessary abstractions.
+      - No concurrency, security, performance or regression defects.
+      - No unapproved scope changes.
+
+      Review and fix loop:
+      1. Run independent Codex review.
+      2. Collect defects with severity, file and reproduction.
+      3. Delegate all code fixes to Claude.
+      4. Re-run affected tests and regression tests.
+      5. Re-run Codex review on the updated diff.
+      6. Repeat for at most 3 complete fix cycles.
+      7. Never treat unexecuted tests as passed.
+
+      Write .ai/verification.md with:
+      - Task completion and acceptance matrix.
+      - Testcase PASS, FAIL or BLOCKED.
+      - Executed commands and results.
+      - Defects and fixes.
+      - Remaining issues.
+      - Final verdict: PASS, FAIL or BLOCKED.
+
+      PASS only if all required tasks, acceptance criteria,
+      tests and quality gates pass.
+
+      Never report PASS when any required check fails.
+      Never substitute self-review for Codex.
+      Report blockers explicitly if Codex or Claude is unavailable.
+    skill: om-code-review
+    runner: codex
+  - id: end
+    type: end
+    status: success
+edges:
+  - from: start.next
+    to: clarify-requirements
+  - from: clarify-requirements.done
+    to: plan-specs-tasks-testcases
+  - from: plan-specs-tasks-testcases.done
+    to: parallel-claude-implementation
+  - from: parallel-claude-implementation.done
+    to: codex-verify
+  - from: codex-verify.done
+    to: end
+layout:
+  start:
+    x: 32
+    y: 40
+  clarify-requirements:
+    x: 210
+    y: 40
+  plan-specs-tasks-testcases:
+    x: 500
+    y: 40
+  parallel-claude-implementation:
+    x: 810
+    y: 40
+  codex-verify:
+    x: 1120
+    y: 40
+  end:
+    x: 1430
+    y: 40
