@@ -10,6 +10,7 @@ public struct ControlError: Error, LocalizedError, Equatable {
 /// Operations exposed over the control socket, the `cmgr` CLI and the MCP server.
 public enum ControlOp: String, CaseIterable, Sendable {
     case list, status, logs, context
+    case openLogs = "open_logs"
     case start, stop, restart, forceStop = "force_stop", clearStatus = "clear_status"
     case add, update, enable, disable, delete, clearLogs = "clear_logs", move
     case groupCreate = "group_create", groupRename = "group_rename", groupDelete = "group_delete"
@@ -18,7 +19,7 @@ public enum ControlOp: String, CaseIterable, Sendable {
     /// Needs the running app because it touches processes it owns.
     public var needsLiveApp: Bool {
         switch self {
-        case .start, .stop, .restart, .forceStop, .clearStatus, .groupStart, .groupStop: return true
+        case .openLogs, .start, .stop, .restart, .forceStop, .clearStatus, .groupStart, .groupStop: return true
         default: return false
         }
     }
@@ -42,9 +43,12 @@ public final class ControlService {
     public let model: AppModel
     public let isLive: Bool
 
-    public init(model: AppModel, isLive: Bool) {
+    private let openLogs: ((UUID) -> Void)?
+
+    public init(model: AppModel, isLive: Bool, openLogs: ((UUID) -> Void)? = nil) {
         self.model = model
         self.isLive = isLive
+        self.openLogs = openLogs
     }
 
     public func handle(op rawOp: String, args: [String: JSONValue]) throws -> JSONValue {
@@ -74,6 +78,11 @@ public final class ControlService {
             return info(try resolve(args))
         case .logs:
             return logs(try resolve(args), args: args)
+        case .openLogs:
+            let d = try resolve(args)
+            guard let openLogs else { throw ControlError("Log windows are unavailable in this host.") }
+            openLogs(d.id)
+            return info(d)
         case .context:
             return .string(context(args: args))
         case .start:

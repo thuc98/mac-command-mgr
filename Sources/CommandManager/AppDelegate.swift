@@ -158,7 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Local socket used by the `cmgr` CLI and its MCP server (AI agents).
     private func startControlServer() {
-        let service = ControlService(model: model, isLive: true)
+        let service = ControlService(model: model, isLive: true, openLogs: { [weak self] id in
+            self?.logViewers.open(id)
+        })
         let server = ControlServer(socketPath: model.paths.controlSocket.path) { op, args in
             service.respond(op: op, args: args)
         }

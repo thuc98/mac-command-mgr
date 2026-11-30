@@ -17,7 +17,7 @@ Read
   logs    <service> [-n N] [--grep TEXT] [--errors] [--source out|err|sys] [-f]
                                         tail the log (-f follows new lines)
   context [service] [-n N]              markdown snapshot for pasting into an AI chat
-  watch   [service] [-n N]              pick a command and follow its log; Ctrl-C goes back to the list
+  watch   [service] [-n N]              pick a command and follow its log; Ctrl-R restart, Ctrl-S start, Ctrl-C stop/back, Ctrl-L UI log
 
 Run
   start | stop | restart <service>
@@ -196,15 +196,42 @@ func output(_ result: JSONValue, json: Bool, human: (JSONValue) -> Void) {
 var followInterrupted: sig_atomic_t = 0
 
 /// Prints lines appended to the log file after the initial tail (handles rotation by size drop).
-/// Returns when the user presses Ctrl-C.
-func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?) {
+/// In watch mode, handles shortcuts until the callback requests a return.
+func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?,
+            onKey: ((UInt8) -> Bool)? = nil) throws {
     let url = paths.logsDirectory.appendingPathComponent("\(serviceID).log")
     var offset = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
     var pending = Data()
     followInterrupted = 0
-    signal(SIGINT) { _ in followInterrupted = 1 }
-    defer { signal(SIGINT, SIG_DFL) }
-    while followInterrupted == 0 {
+    let previousSignal = signal(SIGINT) { _ in followInterrupted = 1 }
+    defer { signal(SIGINT, previousSignal) }
+    var saved = termios()
+    let keyboard = onKey != nil && isatty(STDIN_FILENO) != 0
+    if keyboard {
+        guard tcgetattr(STDIN_FILENO, &saved) == 0 else { throw ControlError("Could not read terminal settings.") }
+        var mode = saved
+        mode.c_lflag &= ~tcflag_t(ICANON | ECHO)
+        mode.c_iflag &= ~tcflag_t(IXON)
+        guard tcsetattr(STDIN_FILENO, TCSANOW, &mode) == 0 else { throw ControlError("Could not enable watch shortcuts.") }
+    }
+    defer { if keyboard { tcsetattr(STDIN_FILENO, TCSANOW, &saved) } }
+    while true {
+        if followInterrupted != 0 {
+            followInterrupted = 0
+            guard let onKey, !onKey(3) else { return }
+        }
+        if keyboard {
+            var descriptor = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            if poll(&descriptor, 1, 0) > 0 {
+                if descriptor.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 { return }
+                if descriptor.revents & Int16(POLLIN) != 0 {
+                    var key: UInt8 = 0
+                    let count = read(STDIN_FILENO, &key, 1)
+                    if count == 0 { return }
+                    if count > 0, (key == 4 || onKey?(key) == true) { return }
+                }
+            }
+        }
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? 0
         if size < offset { offset = 0; pending = Data() }
         if size > offset, let handle = try? FileHandle(forReadingFrom: url) {
@@ -228,7 +255,7 @@ func follow(serviceID: String, grep: String, errorsOnly: Bool, source: String?) 
                 fflush(stdout)
             }
         }
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: onKey == nil ? 0.5 : 0.1)
     }
 }
 
@@ -291,18 +318,44 @@ func printWatchList(_ result: JSONValue) -> [JSONValue] {
     return ordered
 }
 
-/// Shows the last `lines` log lines of a service and follows new ones until Ctrl-C.
+/// Shows the last `lines` log lines of a service and follows new ones with command shortcuts.
 func watchLog(service: String, lines: String) throws {
     let status = try backend.call("status", ["service": .string(service)])
     let id = status["id"]?.stringValue ?? service
     let name = status["name"]?.stringValue ?? service
     if stdoutIsTTY { print("\u{1B}[2J\u{1B}[H", terminator: "") }
     setTerminalTitle("cmgr: \(name)")
-    print(ansi("1", "── \(name)") + " " + colorState(status["state"]?.stringValue ?? "") + ansi("2", "  ·  Ctrl-C: back to the list"))
+    print(ansi("1", "── \(name)") + " " + colorState(status["state"]?.stringValue ?? "") + ansi("2", "  ·  Ctrl-R: restart · Ctrl-S: start · Ctrl-C: stop/back · Ctrl-L: UI log"))
     let result = try backend.call("logs", ["service": .string(id), "lines": .string(lines)])
     if case .array(let logLines)? = result["lines"] { logLines.compactMap(\.stringValue).forEach { print($0) } }
     fflush(stdout)
-    follow(serviceID: id, grep: "", errorsOnly: false, source: nil)
+    try follow(serviceID: id, grep: "", errorsOnly: false, source: nil) { key in
+        guard [3, 12, 18, 19].contains(key) else { return false }
+        do {
+            let args: [String: JSONValue] = ["service": .string(id)]
+            let op: String
+            switch key {
+            case 12: op = "open_logs"
+            case 18: op = "restart"
+            default:
+                let state = try backend.call("status", args)["state"]?.stringValue ?? "unknown"
+                if key == 3 {
+                    if ["stopped", "exited", "failed", "unknown"].contains(state) { return true }
+                    if state == "stopping" { return false }
+                    op = "stop"
+                } else {
+                    guard ["stopped", "exited", "failed"].contains(state) else { return false }
+                    op = "start"
+                }
+            }
+            let result = try backend.call(op, args)
+            print("\(name): \(op == "open_logs" ? "opened UI log" : result["state"]?.stringValue ?? op)")
+        } catch {
+            print(ansi("31", error.localizedDescription))
+        }
+        fflush(stdout)
+        return false
+    }
     print("")
 }
 
@@ -386,7 +439,7 @@ func run(_ raw: [String]) throws -> Int32 {
         if args.has("-f", "--follow") {
             let status = try backend.call("status", serviceArg(args))
             fflush(stdout)
-            follow(serviceID: status["id"]?.stringValue ?? "", grep: args.value("--grep") ?? "",
+            try follow(serviceID: status["id"]?.stringValue ?? "", grep: args.value("--grep") ?? "",
                    errorsOnly: args.has("--errors", "-e"), source: args.value("--source"))
         }
     case "watch", "pick", "follow":

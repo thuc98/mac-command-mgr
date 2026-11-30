@@ -12,6 +12,24 @@ private func makeLive() -> (AppModel, FakeRunner, ControlService) {
 }
 
 @Suite @MainActor struct ControlServiceTests {
+    @Test func openLogsResolvesServiceAndRequiresLiveUI() throws {
+        let (model, _, control) = makeLive()
+        let added = try control.handle(op: "add", args: ["name": .string("API"), "command": .string("echo test")])
+        var opened: UUID?
+        let ui = ControlService(model: model, isLive: true, openLogs: { opened = $0 })
+        let result = try ui.handle(op: "open_logs", args: ["service": .string("api")])
+        #expect(opened?.uuidString == added["id"]?.stringValue)
+        #expect(result["id"] == added["id"])
+        opened = nil
+        #expect(throws: ControlError.self) { try ui.handle(op: "open_logs", args: ["service": .string("missing")]) }
+        #expect(opened == nil)
+        #expect(throws: ControlError.self) { try control.handle(op: "open_logs", args: ["service": .string("api")]) }
+        let offline = ControlService(model: model, isLive: false, openLogs: { opened = $0 })
+        #expect(throws: ControlError.self) { try offline.handle(op: "open_logs", args: ["service": .string("api")]) }
+        #expect(opened == nil)
+        #expect(ControlOp.openLogs.needsLiveApp)
+    }
+
     @Test func addListStartStopRestartDelete() async throws {
         let (model, runner, control) = makeLive()
         let added = try control.handle(op: "add", args: [
